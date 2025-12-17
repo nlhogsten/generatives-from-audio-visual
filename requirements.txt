@@ -1,0 +1,12 @@
+# Core Logic
+numpy==1.26.4
+
+# The Fix: Force older JAX that supports Python 3.9
+jax==0.4.23
+jaxlib==0.4.23
+
+# Vision & Audio
+opencv-python==4.8.1.78
+mediapipe==0.10.11
+sounddevice==0.4.6
+certifi
