@@ -63,6 +63,28 @@ python visualizer.py
 
 A window should open showing the live generative visualization.
 
+### CLI (recommended)
+
+Run the richer CLI that supports mode selection and recording:
+
+```bash
+python -m app.main run --mode abstract --record
+```
+
+Collect a dataset of audio+video features over time (CSV):
+
+```bash
+python -m app.main collect --duration 30 --interval 1.0
+```
+
+### GUI
+
+Run the GUI with sliders, recording, and mode selection:
+
+```bash
+python -m app.main gui
+```
+
 ---
 
 ## ⌨️ Controls & Interaction
@@ -71,10 +93,12 @@ The installation responds to **sound** and **facial expression** in real time.
 
 ### Keyboard Controls
 
-| Key | Action                                               |
-| --- | ---------------------------------------------------- |
-| `T` | Toggle mode: **Video Overlay** ↔ **Abstract Canvas** |
-| `Q` | Quit safely (releases camera & microphone)           |
+| Key | Action                                                    |
+| --- | --------------------------------------------------------- |
+| `T` | Cycle forward through modes (Video, Abstract, Edges)      |
+| `B` | Cycle backward through modes                              |
+| `R` | Start/Stop video recording to the `recordings/` directory (CLI runtime) |
+| `Q` | Quit safely (releases camera & microphone)                |
 
 ---
 
@@ -119,13 +143,27 @@ If the camera window does not appear:
 
 ## 📂 Final Folder Layout
 
-When complete, your project folder should look like this:
+When complete, your project folder should look like this (simplified):
 
 ```
-audio-visual-installation/
-├── visualizer.py
+audio-visual/
+├── app/
+│   ├── main.py                 # CLI entry (run, collect, train)
+│   ├── runtime.py              # Visualizer runtime with recording
+│   ├── data/
+│   │   ├── __init__.py
+│   │   └── collector.py        # Feature collection to CSV
+│   └── ml/
+│       ├── __init__.py
+│       └── train_model.py      # Simple training pipeline (optional)
+├── utils/
+│   ├── __init__.py
+│   └── video_recorder.py       # Video recording helper
+├── visualizer.py               # Original prototype (still works)
 ├── requirements.txt
+├── requirements-ml.txt         # Optional ML deps (scikit-learn, pandas, joblib)
 ├── README.md
+├── CONCEPTUAL.md
 ├── .gitignore
 └── venv/
 ```

@@ -1,0 +1,4 @@
+# Optional training dependencies (install only if you will train models)
+scikit-learn>=1.3
+pandas>=2.1
+joblib>=1.3

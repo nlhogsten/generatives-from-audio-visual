@@ -9,4 +9,5 @@ jaxlib==0.4.23
 opencv-python==4.8.1.78
 mediapipe-silicon==0.9.2.1
 sounddevice==0.4.6
+PySide6==6.6.1
 certifi
