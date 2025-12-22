@@ -15,12 +15,18 @@ class VideoRecorder:
     def is_recording(self) -> bool:
         return self.writer is not None
 
-    def start(self, frame):
+    def start(self, frame, fps: float = None):
         h, w = frame.shape[:2]
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.path = os.path.join(self.output_dir, f"recording_{ts}.mp4")
-        self.writer = cv2.VideoWriter(self.path, fourcc, self.fps, (w, h))
+        use_fps = float(self.fps)
+        if fps is not None:
+            try:
+                use_fps = max(1.0, float(fps))
+            except Exception:
+                pass
+        self.writer = cv2.VideoWriter(self.path, fourcc, use_fps, (w, h))
 
     def write(self, frame):
         if self.writer is not None:
