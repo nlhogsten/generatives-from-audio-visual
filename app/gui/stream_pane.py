@@ -7,13 +7,9 @@ import numpy as np
 import time
 from PySide6 import QtCore, QtGui, QtWidgets
 import sounddevice as sd
-
-import visual_effects as fx
-from face_utils import init_face_mesh, detect_smile, draw_face_mesh
 from utils.video_recorder import VideoRecorder
-from utils.smoothing import ExponentialSmoother
 from app.renderer.param_schema import PARAMS, ParamSpec
-from app.renderer.apply import apply_params
+from app.engine.stream_engine import StreamEngine, StreamEngineConfig
 
 # Reduce OpenCV log noise
 try:
@@ -63,21 +59,22 @@ class StreamPane(QtWidgets.QWidget):
         super().__init__()
         self.camera_id = int(initial_camera_id)
         self.audio_device_index: int = -1  # -1 means default
-        self.cap: Optional[cv2.VideoCapture] = None
+        self.source_kind: str = "camera"  # "camera" | "feedback"
+        self.use_audio_influence: bool = True
+        self.use_video_influence: bool = True
+
+        self.engine: Optional[StreamEngine] = None
+
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._on_tick)
         self.fps = 30
         self.recorder = VideoRecorder(output_dir=recordings_dir, fps=self.fps)
         self.mode_index = 0
-        self.current_volume = 0
-        self.face_mesh, self.mp_drawing, self.mp_drawing_styles = init_face_mesh()
-        self.drawing_specs = (self.mp_drawing, self.mp_drawing_styles)
         self.view_mode = "Fit"  # or "1:1"
         self.last_frame: Optional[np.ndarray] = None
         self._avg_fps: float = 30.0
         self._last_tick_time: Optional[float] = None
 
-        self.smoother = ExponentialSmoother(alpha=0.15)
         self.param_targets: Dict[str, float] = {name: spec.default for name, spec in PARAMS.items()}
 
         self._build_ui()
@@ -117,6 +114,17 @@ class StreamPane(QtWidgets.QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         top_controls.addWidget(QtWidgets.QLabel("Mode:"))
         top_controls.addWidget(self.mode_combo)
+
+        self.audio_influence_chk = QtWidgets.QCheckBox("Audio")
+        self.audio_influence_chk.setChecked(True)
+        self.audio_influence_chk.toggled.connect(self._on_influence_toggled)
+        top_controls.addWidget(QtWidgets.QLabel("Influence:"))
+        top_controls.addWidget(self.audio_influence_chk)
+
+        self.video_influence_chk = QtWidgets.QCheckBox("Video")
+        self.video_influence_chk.setChecked(True)
+        self.video_influence_chk.toggled.connect(self._on_influence_toggled)
+        top_controls.addWidget(self.video_influence_chk)
 
         self.view_combo = QtWidgets.QComboBox()
         self.view_combo.addItems(["Fit", "1:1"])
@@ -158,6 +166,13 @@ class StreamPane(QtWidgets.QWidget):
         self.audio_combo.currentIndexChanged.connect(self._on_audio_device_changed)
         device_row.addWidget(QtWidgets.QLabel("Audio:"))
         device_row.addWidget(self.audio_combo)
+
+        self.source_combo = QtWidgets.QComboBox()
+        self.source_combo.addItem("Camera", "camera")
+        self.source_combo.addItem("Feedback Canvas", "feedback")
+        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
+        device_row.addWidget(QtWidgets.QLabel("Source:"))
+        device_row.addWidget(self.source_combo)
 
         device_row.addStretch(1)
         root.addLayout(device_row)
@@ -222,11 +237,16 @@ class StreamPane(QtWidgets.QWidget):
 
     def _on_record_toggled(self, checked: bool):
         if checked:
-            if self.cap is None:
+            if not self.timer.isActive():
                 self.stream_btn.setChecked(True)
-                return
-            ret, frame = self._grab_frame()
-            if ret:
+                if not self.timer.isActive():
+                    self.rec_btn.setChecked(False)
+                    return
+
+            frame = self.last_frame
+            if frame is None and self.engine is not None:
+                frame = self.engine.tick(self.mode_index, self.param_targets)
+            if frame is not None:
                 # Use measured FPS to avoid sped-up recordings
                 fps_to_use = self._avg_fps if self._avg_fps and self._avg_fps > 0 else self.fps
                 fps_to_use = max(5.0, min(60.0, float(fps_to_use)))
@@ -272,47 +292,76 @@ class StreamPane(QtWidgets.QWidget):
             self._right_container.setVisible(True)
             self.splitter.setSizes([3, 1])
 
+    def _on_source_changed(self, _idx: int):
+        kind = str(self.source_combo.currentData())
+        if kind not in ("camera", "feedback"):
+            kind = "camera"
+        self.source_kind = kind
+        self.video_combo.setEnabled(self.source_kind == "camera")
+        if self.timer.isActive():
+            self._restart_engine()
+
+    def _on_influence_toggled(self, _checked: bool):
+        self.use_audio_influence = bool(self.audio_influence_chk.isChecked())
+        self.use_video_influence = bool(self.video_influence_chk.isChecked())
+        if self.timer.isActive():
+            self._restart_engine()
+
     def _on_video_device_changed(self, _idx: int):
         vid = int(self.video_combo.currentData())
         if vid != self.camera_id:
             self.camera_id = vid
-            if self.cap is not None:
-                self._restart_camera()
+            if self.timer.isActive() and self.source_kind == "camera":
+                self._restart_engine()
 
     def _on_audio_device_changed(self, _idx: int):
         aid = int(self.audio_combo.currentData())
         if aid != self.audio_device_index:
             self.audio_device_index = aid
             if self.timer.isActive():
-                self._restart_audio()
+                self._restart_engine()
 
     # Streaming management
     def _start_stream(self):
-        if self.cap is None:
-            self.cap = cv2.VideoCapture(self.camera_id)
-            if not self.cap.isOpened():
-                QtWidgets.QMessageBox.critical(self, "Error", "Failed to open camera")
-                self.cap.release()
-                self.cap = None
-                self.stream_btn.setChecked(False)
-                return
-            fps = int(self.cap.get(cv2.CAP_PROP_FPS) or 30)
-            self.fps = fps
-            self.recorder.fps = fps
+        cfg = StreamEngineConfig(
+            video_source="camera" if self.source_kind == "camera" else "feedback",
+            camera_id=int(self.camera_id),
+            feedback_size=(640, 480),
+            audio_device_index=int(self.audio_device_index),
+            use_audio_influence=bool(self.use_audio_influence),
+            use_video_influence=bool(self.use_video_influence),
+        )
+        if self.engine is None:
+            self.engine = StreamEngine(cfg)
+        else:
+            self.engine.configure(cfg)
+        try:
+            self.engine.start()
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Error", str(e))
+            self.engine = None
+            self.stream_btn.setChecked(False)
+            return
 
-        self._start_audio()
-        self.timer.start(int(1000 / max(1, self.fps)))
+        fps = float(self.engine.fps) if self.engine is not None else 30.0
+        fps = max(1.0, float(fps))
+        self.fps = int(round(fps))
+        self.recorder.fps = self.fps
+        self.timer.start(int(1000 / max(1.0, fps)))
 
     def _stop_stream(self):
         self.timer.stop()
-        if self.cap is not None:
-            self.cap.release()
-            self.cap = None
         if self.recorder.is_recording:
             path = self.recorder.stop()
             if path:
                 print(f"Saved recording to {path}")
-        self._stop_audio()
+
+        if self.engine is not None:
+            try:
+                self.engine.stop()
+            except Exception:
+                pass
+            self.engine = None
 
         if self.last_frame is not None:
             overlay = self.last_frame.copy()
@@ -337,61 +386,18 @@ class StreamPane(QtWidgets.QWidget):
                 pass
             self._display_frame(overlay)
 
-    def _restart_camera(self):
+    def _restart_engine(self):
         was_active = self.timer.isActive()
         if was_active:
             self.timer.stop()
-        if self.cap is not None:
-            self.cap.release()
-            self.cap = None
-        self.cap = cv2.VideoCapture(self.camera_id)
-        if not self.cap.isOpened():
-            QtWidgets.QMessageBox.critical(self, "Error", "Failed to open camera")
-            self.cap.release()
-            self.cap = None
-            self.stream_btn.setChecked(False)
-            return
-        fps = int(self.cap.get(cv2.CAP_PROP_FPS) or 30)
-        self.fps = fps
-        self.recorder.fps = fps
+        if self.engine is not None:
+            try:
+                self.engine.stop()
+            except Exception:
+                pass
+            self.engine = None
         if was_active:
-            self.timer.start(int(1000 / max(1, self.fps)))
-
-    def _start_audio(self):
-        def audio_callback(indata, frames, timeinfo, status):
-            vol = float(np.linalg.norm(indata) * 10.0)
-            self.current_volume = int(vol)
-
-        try:
-            if self.audio_device_index == -1:
-                self.audio_stream = sd.InputStream(callback=audio_callback)
-            else:
-                self.audio_stream = sd.InputStream(callback=audio_callback, device=self.audio_device_index)
-            self.audio_stream.start()
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Audio", f"Failed to open audio input: {e}")
-
-    def _stop_audio(self):
-        try:
-            if hasattr(self, "audio_stream") and self.audio_stream:
-                self.audio_stream.stop()
-                self.audio_stream.close()
-        except Exception:
-            pass
-
-    def _restart_audio(self):
-        self._stop_audio()
-        self._start_audio()
-
-    # Frame processing
-    def _grab_frame(self):
-        if self.cap is None:
-            return False, None
-        ok, frame = self.cap.read()
-        if not ok:
-            return False, None
-        frame = cv2.flip(frame, 1)
-        return True, frame
+            self._start_stream()
 
     def _display_frame(self, frame_bgr: np.ndarray):
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
@@ -412,28 +418,14 @@ class StreamPane(QtWidgets.QWidget):
                 self._avg_fps = 0.2 * inst + 0.8 * self._avg_fps
         self._last_tick_time = now
 
-        ok, frame = self._grab_frame()
-        if not ok:
+        if self.engine is None:
+            return
+
+        frame = self.engine.tick(self.mode_index, self.param_targets)
+        if frame is None:
             return
 
         height, width = frame.shape[:2]
-        orig = frame.copy()
-
-        if MODES[self.mode_index] in ("video", "abstract"):
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = self.face_mesh.process(rgb)
-            if results.multi_face_landmarks:
-                for face_landmarks in results.multi_face_landmarks:
-                    draw_face_mesh(frame, face_landmarks, self.drawing_specs)
-                    if detect_smile(face_landmarks.landmark, width, height):
-                        cv2.putText(frame, "Smiling!", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-            if MODES[self.mode_index] == "abstract":
-                frame = fx.apply_abstract_effect(frame, self.current_volume, width, height)
-        elif MODES[self.mode_index] == "edges":
-            frame = fx.apply_canny_edges(frame, threshold1=30, threshold2=100)
-
-        smoothed = self.smoother.update(self.param_targets)
-        frame = apply_params(frame, smoothed, original_bgr=orig)
 
         if self.recorder.is_recording:
             cv2.putText(frame, "REC", (width - 80, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
@@ -451,17 +443,13 @@ class StreamPane(QtWidgets.QWidget):
     def shutdown(self):
         try:
             self.timer.stop()
-            if self.cap is not None:
-                self.cap.release()
-                self.cap = None
             if self.recorder.is_recording:
                 self.recorder.stop()
-            # Stop audio
-            try:
-                if hasattr(self, "audio_stream") and self.audio_stream:
-                    self.audio_stream.stop()
-                    self.audio_stream.close()
-            except Exception:
-                pass
+            if self.engine is not None:
+                try:
+                    self.engine.stop()
+                except Exception:
+                    pass
+                self.engine = None
         except Exception:
             pass
