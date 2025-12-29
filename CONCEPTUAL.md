@@ -1,6 +1,6 @@
 # AV-ML Prototype: Modular ML-Driven Audio-Visualizer
 
-**AV-ML Prototype** is a modular, real-time, ML-driven audio + video visualizer prototype designed to run on a laptop. It captures webcam and microphone input, extracts compact features every 0.5–1.0s, predicts visual instructions (template choice + numeric parameters), and uses an OpenCV/GL renderer to draw shapes, particles, ribbons, and shaders.
+**AV-ML Prototype** is a modular, real-time audio + video visualizer prototype designed to run on a laptop. It supports a multi-stream GUI where each stream can use either a webcam feed or a feedback canvas as its source, apply OpenCV effects, and (optionally) drive parameters from audio/video signals.
 
 The goal is fast iteration on macOS, with a clear path to embedded (Raspberry Pi) and high-performance (GPU) deployments later.
 
@@ -37,18 +37,25 @@ The goal is fast iteration on macOS, with a clear path to embedded (Raspberry Pi
 The system is designed to keep components separate and independently testable:
 
 ```
-[Webcam + Mic] → [Feature Extractor] → [Model (Predict)] → [Param Smoother] → [Renderer]
-                                                ↑
-                                                |
-                                    [GUI Controls + Data Collector]
+Per Stream:
+
+ [Video Source: Camera | Feedback Canvas] ┐
+                                         ├→ [Signal Extractors] → [Modulation Matrix] → [Param Smoother] → [Renderer Backend]
+ [Audio Input] --------------------------┘                                         (OpenCV now; OpenGL offscreen later)
+
+                                    ↑
+                                    |
+                             [GUI Controls]
 ```
 
 ### Components:
-- **Feature Extractor:** Loudness, spectral centroid, tempo, motion energy, brightness, face presence
+- **Video Source:** Camera or feedback canvas (generative accumulation)
+- **Signal Extractors:** Audio RMS (implemented), plus planned motion energy, brightness, spectral features
+- **Modulation Matrix:** GUI-configurable routing from signals → parameters (Option B)
 - **Model:** Small regressor (or classifier+regressor) for template and parameter prediction
 - **Param Smoother:** Applies EMA or linear interpolation; allows manual override
-- **Renderer:** Executes selected templates with live parameters
-- **GUI:** Qt-based interface for monitoring, sliders, and data collection
+- **Renderer:** OpenCV pipeline now; OpenGL offscreen planned (scaffold exists)
+- **GUI:** Qt-based interface with multiple stream tabs, sliders, and recording
 - **Data Collector:** Records feature vectors + current slider values during live "performances"
 
 ---
@@ -58,11 +65,14 @@ The system is designed to keep components separate and independently testable:
 Focus on a minimal working loop to allow for fast iteration:
 
 - **CLI/Terminal Runtime:** Mode toggling (T/B), recording (R), quitting (Q); run via `python -m app.main run`
-- **Qt GUI:**
+- **Qt GUI (multi-stream):**
+  - Stream tabs
   - Preview canvas
-  - 6–8 parameter sliders
-  - Template selector
-  - Buttons (Start/Stop, Record Data, Save Dataset)
+  - Parameter sliders
+  - Per-stream source selection (Camera / Feedback Canvas)
+  - Per-stream influence toggles (Audio / Video)
+  - Modulation Matrix editor (Option B)
+  - Per-effect sub-controls (mode-specific sliders)
 - **Feature Extractor:** Runs every 0.5–1s returning a compact numeric vector
 - **Auto-Save Collector:** Records features + slider values every interval when "Record" is ON
 - **Training Script:** Simple `scikit-learn` script (MLPRegressor or RandomForest)
@@ -95,15 +105,19 @@ pip install torch torchvision torchaudio  # For PyTorch experiments
 
 ```
 audio-visual/
-├── app/
-│   ├── main.py           # CLI entry (run, collect, train)
-│   ├── runtime.py        # Visualizer runtime with recording (CLI)
-│   ├── data/
-│   │   └── collector.py  # Feature collection to CSV
-│   └── ml/
-│       └── train_model.py# Simple training pipeline (optional)
-├── utils/
-│   └── video_recorder.py # Saves MP4 to recordings/
+ ├── app/
+ │   ├── main.py           # CLI entry (run, collect, train)
+ │   ├── runtime.py        # Visualizer runtime with recording (CLI)
+ │   ├── engine/           # StreamEngine + video sources
+ │   ├── signals/          # Audio/video feature extraction
+ │   ├── data/
+ │   │   └── collector.py  # Feature collection to CSV
+ │   ├── ml/
+ │   │   └── train_model.py# Simple training pipeline (optional)
+ │   └── renderer/
+ │       └── backends/     # Renderer backend interfaces (OpenGL offscreen scaffold)
+ ├── utils/
+ │   └── video_recorder.py # Saves MP4 to recordings/
 ├── visualizer.py         # Original prototype (direct run)
 ├── requirements.txt
 ├── requirements-ml.txt   # Optional ML deps
@@ -168,8 +182,12 @@ smoothed = α · predicted + (1 - α) · previous
 
 - **Controls:**
   - Start/Stop
-  - Template Dropdown
-  - 6–10 human-readable sliders
+  - Source selection (Camera / Feedback Canvas)
+  - Influence toggles (Audio / Video)
+  - Mode selection (video / abstract / edges)
+  - Base parameter sliders
+  - Modulation Matrix editor (signals → params)
+  - Mode-specific sub-controls (OpenCV effect settings)
   - CLI prototype hotkeys: T/B (mode), R (record), Q (quit)
 - **Diagnostics:**
   - Live feature values
@@ -207,9 +225,9 @@ smoothed = α · predicted + (1 - α) · previous
 
 ## 🚀 Next Steps & Roadmap
 
-- **Short-term:** Qt GUI shell + 3 basic templates (particles, ribbons, metaballs)
-- **Medium-term:** Template classifier (model predicts style + parameters) and Pi testing
-- **Long-term:** GPU-backed renderer and Web-based remote control panel (WebSockets)
+- **Short-term:** Modulation Matrix editor (Option B) + mode-specific effect sub-controls (starting with Edges recolor/transparency)
+- **Medium-term:** Add more signals (motion energy, brightness, spectral centroid) and presets/patch saving
+- **Long-term:** OpenGL offscreen renderer (moderngl) with shader templates and unified parameter control
 
 ---
 

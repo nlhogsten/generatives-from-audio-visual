@@ -1,19 +1,48 @@
 import cv2
 import numpy as np
 
-def apply_canny_edges(frame, threshold1=100, threshold2=200):
+def apply_canny_edges(
+    frame,
+    threshold1=100,
+    threshold2=200,
+    invert: bool = True,
+    line_bgr: tuple[int, int, int] = (0, 0, 0),
+    bg_bgr: tuple[int, int, int] = (255, 255, 255),
+    bg_mode: str = "solid",
+    line_alpha: float = 1.0,
+):
     """Apply Canny edge detection to the frame"""
-    # Convert to grayscale
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    # Apply Gaussian blur to reduce noise
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    # Apply Canny edge detection
     edges = cv2.Canny(blurred, threshold1, threshold2)
-    # Convert single channel edges to 3-channel black and white image
-    edges_bgr = cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR)
-    # Invert colors (black background, white edges)
-    edges_bgr = cv2.bitwise_not(edges_bgr)
-    return edges_bgr
+
+    if invert:
+        edges = cv2.bitwise_not(edges)
+
+    mask = edges > 0
+
+    if bg_mode == "original":
+        out = frame.copy()
+    else:
+        out = np.zeros_like(frame)
+        out[:, :] = (int(bg_bgr[0]), int(bg_bgr[1]), int(bg_bgr[2]))
+
+    a = float(line_alpha)
+    if a < 0.0:
+        a = 0.0
+    if a > 1.0:
+        a = 1.0
+
+    line_color = np.array([int(line_bgr[0]), int(line_bgr[1]), int(line_bgr[2])], dtype=np.float32)
+
+    if a >= 1.0:
+        out[mask] = line_color.astype(np.uint8)
+        return out
+
+    # Alpha blend lines onto background
+    base = out.astype(np.float32)
+    base[mask] = (1.0 - a) * base[mask] + a * line_color
+    return base.astype(np.uint8)
 
 def apply_abstract_effect(frame, volume, width, height):
     """Apply the abstract visualization effect on top of the video"""

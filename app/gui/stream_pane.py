@@ -10,6 +10,8 @@ import sounddevice as sd
 from utils.video_recorder import VideoRecorder
 from app.renderer.param_schema import PARAMS, ParamSpec
 from app.engine.stream_engine import StreamEngine, StreamEngineConfig
+from app.modulation.router import ModulationRoute
+from app.renderer.backends.opengl_offscreen_backend import OpenGLOffscreenBackend
 
 # Reduce OpenCV log noise
 try:
@@ -65,6 +67,8 @@ class StreamPane(QtWidgets.QWidget):
 
         self.engine: Optional[StreamEngine] = None
 
+        self.renderer_backend: str = "opencv"
+
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._on_tick)
         self.fps = 30
@@ -76,6 +80,16 @@ class StreamPane(QtWidgets.QWidget):
         self._last_tick_time: Optional[float] = None
 
         self.param_targets: Dict[str, float] = {name: spec.default for name, spec in PARAMS.items()}
+
+        self._signal_sources: List[str] = [
+            "audio_rms_norm",
+            "audio_rms",
+            "video_motion_energy_norm",
+            "video_motion_energy",
+            "video_brightness",
+        ]
+
+        self._curve_names: List[str] = ["linear", "square", "sqrt", "smoothstep", "abs"]
 
         self._build_ui()
 
@@ -114,6 +128,13 @@ class StreamPane(QtWidgets.QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         top_controls.addWidget(QtWidgets.QLabel("Mode:"))
         top_controls.addWidget(self.mode_combo)
+
+        self.backend_combo = QtWidgets.QComboBox()
+        self.backend_combo.addItem("OpenCV", "opencv")
+        self.backend_combo.addItem("OpenGL (Offscreen)", "opengl_offscreen")
+        self.backend_combo.currentIndexChanged.connect(self._on_backend_changed)
+        top_controls.addWidget(QtWidgets.QLabel("Renderer:"))
+        top_controls.addWidget(self.backend_combo)
 
         self.audio_influence_chk = QtWidgets.QCheckBox("Audio")
         self.audio_influence_chk.setChecked(True)
@@ -218,12 +239,128 @@ class StreamPane(QtWidgets.QWidget):
 
         right_layout.addStretch(1)
 
+        self.effect_group = QtWidgets.QGroupBox("Effect Controls")
+        eff_layout = QtWidgets.QVBoxLayout(self.effect_group)
+        self.effect_stack = QtWidgets.QStackedWidget()
+        eff_layout.addWidget(self.effect_stack)
+
+        self.effect_stack.addWidget(QtWidgets.QWidget())
+        self.effect_stack.addWidget(QtWidgets.QWidget())
+
+        edges_page = QtWidgets.QWidget()
+        edges_layout = QtWidgets.QVBoxLayout(edges_page)
+
+        t_row = QtWidgets.QHBoxLayout()
+        self.edges_t1 = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.edges_t1.setMinimum(0)
+        self.edges_t1.setMaximum(255)
+        self.edges_t1.setValue(30)
+        self.edges_t1_readout = QtWidgets.QLabel("30")
+        self.edges_t1.valueChanged.connect(lambda v: self.edges_t1_readout.setText(str(int(v))))
+        t_row.addWidget(QtWidgets.QLabel("Threshold1"))
+        t_row.addWidget(self.edges_t1, 1)
+        t_row.addWidget(self.edges_t1_readout)
+        edges_layout.addLayout(t_row)
+
+        t2_row = QtWidgets.QHBoxLayout()
+        self.edges_t2 = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.edges_t2.setMinimum(0)
+        self.edges_t2.setMaximum(255)
+        self.edges_t2.setValue(100)
+        self.edges_t2_readout = QtWidgets.QLabel("100")
+        self.edges_t2.valueChanged.connect(lambda v: self.edges_t2_readout.setText(str(int(v))))
+        t2_row.addWidget(QtWidgets.QLabel("Threshold2"))
+        t2_row.addWidget(self.edges_t2, 1)
+        t2_row.addWidget(self.edges_t2_readout)
+        edges_layout.addLayout(t2_row)
+
+        inv_row = QtWidgets.QHBoxLayout()
+        self.edges_invert = QtWidgets.QCheckBox("Invert")
+        self.edges_invert.setChecked(True)
+        inv_row.addWidget(self.edges_invert)
+        inv_row.addStretch(1)
+        edges_layout.addLayout(inv_row)
+
+        bgm_row = QtWidgets.QHBoxLayout()
+        self.edges_bg_mode = QtWidgets.QComboBox()
+        self.edges_bg_mode.addItem("Solid", "solid")
+        self.edges_bg_mode.addItem("Original", "original")
+        bgm_row.addWidget(QtWidgets.QLabel("Background"))
+        bgm_row.addWidget(self.edges_bg_mode)
+        bgm_row.addStretch(1)
+        edges_layout.addLayout(bgm_row)
+
+        a_row = QtWidgets.QHBoxLayout()
+        self.edges_alpha = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.edges_alpha.setMinimum(0)
+        self.edges_alpha.setMaximum(100)
+        self.edges_alpha.setValue(100)
+        self.edges_alpha_readout = QtWidgets.QLabel("1.00")
+        self.edges_alpha.valueChanged.connect(lambda v: self.edges_alpha_readout.setText(f"{float(v)/100.0:.2f}"))
+        a_row.addWidget(QtWidgets.QLabel("Line Alpha"))
+        a_row.addWidget(self.edges_alpha, 1)
+        a_row.addWidget(self.edges_alpha_readout)
+        edges_layout.addLayout(a_row)
+
+        edges_layout.addWidget(QtWidgets.QLabel("Line Color (BGR)"))
+        self.edges_line_b = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.edges_line_g = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.edges_line_r = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        for s in (self.edges_line_b, self.edges_line_g, self.edges_line_r):
+            s.setMinimum(0)
+            s.setMaximum(255)
+        self.edges_line_b.setValue(0)
+        self.edges_line_g.setValue(0)
+        self.edges_line_r.setValue(0)
+        edges_layout.addWidget(self.edges_line_b)
+        edges_layout.addWidget(self.edges_line_g)
+        edges_layout.addWidget(self.edges_line_r)
+
+        edges_layout.addWidget(QtWidgets.QLabel("Background Color (BGR)"))
+        self.edges_bg_b = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.edges_bg_g = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.edges_bg_r = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        for s in (self.edges_bg_b, self.edges_bg_g, self.edges_bg_r):
+            s.setMinimum(0)
+            s.setMaximum(255)
+        self.edges_bg_b.setValue(255)
+        self.edges_bg_g.setValue(255)
+        self.edges_bg_r.setValue(255)
+        edges_layout.addWidget(self.edges_bg_b)
+        edges_layout.addWidget(self.edges_bg_g)
+        edges_layout.addWidget(self.edges_bg_r)
+
+        edges_layout.addStretch(1)
+        self.effect_stack.addWidget(edges_page)
+
+        right_layout.addWidget(self.effect_group)
+
+        self.mod_group = QtWidgets.QGroupBox("Modulation Matrix")
+        mod_layout = QtWidgets.QVBoxLayout(self.mod_group)
+        self.mod_table = QtWidgets.QTableWidget(0, 5)
+        self.mod_table.setHorizontalHeaderLabels(["On", "Source", "Target", "Amount", "Curve"])
+        self.mod_table.horizontalHeader().setStretchLastSection(True)
+        self.mod_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.mod_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        mod_layout.addWidget(self.mod_table)
+
+        mod_btns = QtWidgets.QHBoxLayout()
+        self.mod_add_btn = QtWidgets.QPushButton("Add Route")
+        self.mod_add_btn.clicked.connect(self._add_mod_route_row)
+        mod_btns.addWidget(self.mod_add_btn)
+        self.mod_remove_btn = QtWidgets.QPushButton("Remove Selected")
+        self.mod_remove_btn.clicked.connect(self._remove_selected_mod_route)
+        mod_btns.addWidget(self.mod_remove_btn)
+        mod_btns.addStretch(1)
+        mod_layout.addLayout(mod_btns)
+
+        right_layout.addWidget(self.mod_group)
+
         self.splitter.addWidget(left_container)
         self.splitter.addWidget(right_container)
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 1)
         self._right_container = right_container
-
         root.addWidget(self.splitter, 1)
 
     # UI handlers
@@ -245,7 +382,12 @@ class StreamPane(QtWidgets.QWidget):
 
             frame = self.last_frame
             if frame is None and self.engine is not None:
-                frame = self.engine.tick(self.mode_index, self.param_targets)
+                frame = self.engine.tick(
+                    self.mode_index,
+                    self.param_targets,
+                    routes=self._get_mod_routes(),
+                    effect_state=self._get_effect_state(),
+                )
             if frame is not None:
                 # Use measured FPS to avoid sped-up recordings
                 fps_to_use = self._avg_fps if self._avg_fps and self._avg_fps > 0 else self.fps
@@ -276,6 +418,25 @@ class StreamPane(QtWidgets.QWidget):
 
     def _on_mode_changed(self, idx: int):
         self.mode_index = int(idx)
+        try:
+            self.effect_stack.setCurrentIndex(self.mode_index)
+        except Exception:
+            pass
+
+    def _on_backend_changed(self, _idx: int):
+        backend = str(self.backend_combo.currentData())
+        if backend == "opengl_offscreen":
+            try:
+                if not OpenGLOffscreenBackend.is_available():
+                    QtWidgets.QMessageBox.warning(self, "OpenGL", "moderngl is not installed; falling back to OpenCV")
+                    self.backend_combo.setCurrentIndex(0)
+                    backend = "opencv"
+            except Exception:
+                self.backend_combo.setCurrentIndex(0)
+                backend = "opencv"
+        self.renderer_backend = backend
+        if self.timer.isActive():
+            self._restart_engine()
 
     def _on_view_changed(self, text: str):
         self.view_mode = text
@@ -327,6 +488,7 @@ class StreamPane(QtWidgets.QWidget):
             video_source="camera" if self.source_kind == "camera" else "feedback",
             camera_id=int(self.camera_id),
             feedback_size=(640, 480),
+            renderer_backend=str(self.renderer_backend),
             audio_device_index=int(self.audio_device_index),
             use_audio_influence=bool(self.use_audio_influence),
             use_video_influence=bool(self.use_video_influence),
@@ -421,7 +583,12 @@ class StreamPane(QtWidgets.QWidget):
         if self.engine is None:
             return
 
-        frame = self.engine.tick(self.mode_index, self.param_targets)
+        frame = self.engine.tick(
+            self.mode_index,
+            self.param_targets,
+            routes=self._get_mod_routes(),
+            effect_state=self._get_effect_state(),
+        )
         if frame is None:
             return
 
@@ -439,6 +606,99 @@ class StreamPane(QtWidgets.QWidget):
         val = min(max(val, spec.min), spec.max)
         self.param_targets[name] = float(val)
         self.readouts[name].setText(f"{val:.2f}")
+
+    def _add_mod_route_row(self):
+        row = int(self.mod_table.rowCount())
+        self.mod_table.insertRow(row)
+
+        on_item = QtWidgets.QTableWidgetItem("")
+        on_item.setFlags(on_item.flags() | QtCore.Qt.ItemIsUserCheckable)
+        on_item.setCheckState(QtCore.Qt.Checked)
+        self.mod_table.setItem(row, 0, on_item)
+
+        src = QtWidgets.QComboBox()
+        for s in self._signal_sources:
+            src.addItem(s, s)
+        self.mod_table.setCellWidget(row, 1, src)
+
+        tgt = QtWidgets.QComboBox()
+        for k in PARAMS.keys():
+            tgt.addItem(k, k)
+        self.mod_table.setCellWidget(row, 2, tgt)
+
+        amt = QtWidgets.QDoubleSpinBox()
+        amt.setDecimals(3)
+        amt.setMinimum(-5.0)
+        amt.setMaximum(5.0)
+        amt.setSingleStep(0.05)
+        amt.setValue(0.25)
+        self.mod_table.setCellWidget(row, 3, amt)
+
+        curve = QtWidgets.QComboBox()
+        for c in self._curve_names:
+            curve.addItem(c, c)
+        self.mod_table.setCellWidget(row, 4, curve)
+
+    def _remove_selected_mod_route(self):
+        sel = self.mod_table.selectionModel().selectedRows()
+        if not sel:
+            return
+        r = int(sel[0].row())
+        self.mod_table.removeRow(r)
+
+    def _get_mod_routes(self) -> List[ModulationRoute]:
+        routes: List[ModulationRoute] = []
+        for row in range(int(self.mod_table.rowCount())):
+            on_item = self.mod_table.item(row, 0)
+            enabled = True
+            if on_item is not None:
+                enabled = on_item.checkState() == QtCore.Qt.Checked
+
+            src_w = self.mod_table.cellWidget(row, 1)
+            tgt_w = self.mod_table.cellWidget(row, 2)
+            amt_w = self.mod_table.cellWidget(row, 3)
+            cur_w = self.mod_table.cellWidget(row, 4)
+
+            if not isinstance(src_w, QtWidgets.QComboBox):
+                continue
+            if not isinstance(tgt_w, QtWidgets.QComboBox):
+                continue
+            if not isinstance(amt_w, QtWidgets.QDoubleSpinBox):
+                continue
+            if not isinstance(cur_w, QtWidgets.QComboBox):
+                continue
+
+            routes.append(
+                ModulationRoute(
+                    enabled=bool(enabled),
+                    source=str(src_w.currentData()),
+                    target=str(tgt_w.currentData()),
+                    amount=float(amt_w.value()),
+                    curve=str(cur_w.currentData()),
+                )
+            )
+        return routes
+
+    def _get_effect_state(self) -> Dict[str, object]:
+        if MODES[int(self.mode_index)] != "edges":
+            return {}
+        return {
+            "edges_threshold1": int(self.edges_t1.value()),
+            "edges_threshold2": int(self.edges_t2.value()),
+            "edges_invert": bool(self.edges_invert.isChecked()),
+            "edges_bg_mode": str(self.edges_bg_mode.currentData()),
+            "edges_line_alpha": float(self.edges_alpha.value()) / 100.0,
+            "edges_line_bgr": (
+                int(self.edges_line_b.value()),
+                int(self.edges_line_g.value()),
+                int(self.edges_line_r.value()),
+            ),
+            "edges_bg_bgr": (
+                int(self.edges_bg_b.value()),
+                int(self.edges_bg_g.value()),
+                int(self.edges_bg_r.value()),
+            ),
+        }
 
     def shutdown(self):
         try:

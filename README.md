@@ -1,12 +1,17 @@
 # Audio-Visual Generative Art Installation
 
-An interactive Python application that uses real-time Machine Learning (Face Mesh) and audio frequency analysis to create a dynamic, generative art experience.
+A multi-stream Python application for real-time generative visuals driven by webcam + microphone input. Each stream can render from a live camera feed or a feedback canvas, apply OpenCV effects, and (optionally) drive parameters from audio/video signals.
 
 ---
 
 ## 📁 Project Structure
 
-* `visualizer.py` — Main application script
+* `app/` — Main application package (CLI + GUI)
+* `app/gui/` — Qt GUI (multi-tab streams, sliders, recording)
+* `app/engine/` — Per-stream runtime (`StreamEngine`) + video sources (camera / feedback canvas)
+* `app/signals/` — Real-time signal extraction (audio RMS now; more planned)
+* `app/renderer/` — Parameter schema + OpenCV parameter application
+* `visualizer.py` — Legacy prototype script
 * `requirements.txt` — Locked dependency versions for Apple Silicon
 * `venv/` — Local Python virtual environment (not committed)
 * `.gitignore` — Prevents large or private files from being uploaded
@@ -58,10 +63,13 @@ pip install -r requirements.txt
 Make sure your virtual environment is active, then run:
 
 ```bash
-python visualizer.py
+python -m app.main gui
 ```
 
-A window should open showing the live generative visualization.
+Each tab is a separate stream. Per stream you can choose:
+
+- **Source**: Camera or Feedback Canvas
+- **Influence**: Audio and/or Video (whether those signals influence effects)
 
 ### CLI (recommended)
 
@@ -84,6 +92,10 @@ Run the GUI with sliders, recording, and mode selection:
 ```bash
 python -m app.main gui
 ```
+
+## 🧩 OpenGL Status
+
+OpenGL rendering is not wired into the runtime yet. The repo currently includes an offscreen OpenGL backend scaffold under `app/renderer/backends/` to make it straightforward to add a `moderngl`-based renderer next.
 
 ---
 
@@ -139,6 +151,10 @@ If the camera window does not appear:
 
   This avoids a **known GPU crash** in MediaPipe on Apple Silicon hardware.
 
+### OpenCV / MediaPipe Duplicate Library Warnings
+
+If you see warnings about OpenCV classes being implemented in multiple libraries, it usually means you have both `opencv-python` and MediaPipe’s bundled OpenCV dylibs loaded. This can cause instability on macOS. Prefer using a single OpenCV distribution in your environment.
+
 ---
 
 ## 📂 Final Folder Layout
@@ -150,6 +166,8 @@ audio-visual/
 ├── app/
 │   ├── main.py                 # CLI entry (run, collect, train)
 │   ├── runtime.py              # Visualizer runtime with recording
+│   ├── engine/                 # StreamEngine + camera/feedback video sources
+│   ├── signals/                # Real-time audio/video feature extraction
 │   ├── data/
 │   │   ├── __init__.py
 │   │   └── collector.py        # Feature collection to CSV
@@ -158,6 +176,7 @@ audio-visual/
 │       └── train_model.py      # Simple training pipeline (optional)
 ├── utils/
 │   ├── __init__.py
+│   ├── smoothing.py             # EMA smoothing helper
 │   └── video_recorder.py       # Video recording helper
 ├── visualizer.py               # Original prototype (still works)
 ├── requirements.txt
