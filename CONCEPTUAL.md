@@ -1,6 +1,6 @@
 # AV-ML Prototype: Modular ML-Driven Audio-Visualizer
 
-**AV-ML Prototype** is a modular, real-time audio + video visualizer prototype designed to run on a laptop. It supports a multi-stream GUI where each stream can use either a webcam feed or a feedback canvas as its source, apply OpenCV effects, and (optionally) drive parameters from audio/video signals.
+**AV-ML Prototype** is a modular, real-time audio + video visualizer prototype designed to run on a laptop. It supports a multi-stream GUI where each stream can use either a webcam feed or a feedback canvas as its source, apply OpenCV and OpenGL effects, and (optionally) drive parameters from audio/video signals.
 
 The goal is fast iteration on macOS, with a clear path to embedded (Raspberry Pi) and high-performance (GPU) deployments later.
 
